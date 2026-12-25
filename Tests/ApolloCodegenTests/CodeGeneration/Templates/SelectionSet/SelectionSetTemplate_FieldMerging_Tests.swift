@@ -1854,4 +1854,133 @@ class SelectionSetTemplate_FieldMerging_Tests: XCTestCase {
     expect(actual).to(equalLineByLine(expected, atLine: 16, ignoringExtraLines: true))
   }
 
+  // MARK: - Issue #3426: merged nested entity typealias missing in conditional scope
+
+  func test__render_childEntity__givenEntityFieldMergedIntoConditionalInlineFragment_rendersNestedEntityTypeInScope() async throws {
+    // given
+    schemaSDL = """
+    type Query {
+      garden(id: ID!): Garden
+    }
+
+    type Garden {
+      id: ID!
+      beds: [Bed!]!
+    }
+
+    type Bed {
+      id: ID!
+      plants: [Plant!]!
+    }
+
+    type Plant {
+      id: ID!
+      name: String!
+    }
+    """
+
+    document = """
+    query TestOperation($show: Boolean!, $beds: Boolean!) {
+      garden(id: "1") {
+        ... on Garden @include(if: $show) {
+          beds @include(if: $beds) {
+            id
+          }
+        }
+        beds {
+          plants {
+            name
+          }
+        }
+      }
+    }
+    """
+
+    // when
+    try await buildSubjectAndOperation()
+
+    let garden_ifShow_beds = try XCTUnwrap(
+      operation[field: "query"]?[field: "garden"]?[if: "show"]?[field: "beds"]?.selectionSet
+    )
+
+    let actual = subject.test_render(childEntity: garden_ifShow_beds.computed)
+
+    // then — Bed's merged `plants: [Plant]` accessor must be backed by a
+    // nested `Plant` type declaration in this scope (typealias or struct),
+    // otherwise the generated code fails to compile.
+    expect(actual).to(satisfyAnyOf(contain("typealias Plant"), contain("struct Plant")))
+  }
+
+  func test__render_childEntity__givenEntityFieldMergedIntoConditionalFieldOfInterfaceImplementor_rendersNestedEntityTypeInScope() async throws {
+    // given
+    schemaSDL = """
+    type Query {
+      allThings: [Thing!]
+    }
+
+    type Thing {
+      name: String
+      postsInfoByIds: [PostInfo!]
+    }
+
+    interface PostInfo {
+      awardings: [AwardingTotal!]
+    }
+
+    type Awarding {
+      id: String!
+    }
+
+    type AwardingTotal {
+      id: String!
+      awardingByCurrentUser: [Awarding!]
+      total: Int!
+    }
+
+    type Post implements PostInfo {
+      id: String!
+      awardings: [AwardingTotal!]
+    }
+    """
+
+    document = """
+    query TestOperation($includeCurrentUserAwards: Boolean = false) {
+      allThings {
+        name
+        postsInfoByIds {
+          ... on Post {
+            awardings @include(if: $includeCurrentUserAwards) {
+              total
+            }
+          }
+          awardings {
+            awardingByCurrentUser {
+              id
+            }
+          }
+        }
+      }
+    }
+    """
+
+    // when
+    try await buildSubjectAndOperation()
+
+    let allThings_postsInfoByIds_asPost_awardings = try XCTUnwrap(
+      operation[field: "query"]?[field: "allThings"]?[field: "postsInfoByIds"]?[as: "Post"]?[field: "awardings"]?.selectionSet
+    )
+
+    let actual = subject.test_render(
+      childEntity: allThings_postsInfoByIds_asPost_awardings.computed
+    )
+
+    // then — AsPost.Awarding's merged `awardingByCurrentUser: [AwardingByCurrentUser]?`
+    // accessor must be backed by a nested `AwardingByCurrentUser` type declaration
+    // (typealias or struct), otherwise the generated code fails to compile.
+    expect(actual).to(satisfyAnyOf(
+      contain("typealias AwardingByCurrentUser"),
+      contain("struct AwardingByCurrentUser")
+    ))
+  }
+
 }
